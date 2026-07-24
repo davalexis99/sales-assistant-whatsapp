@@ -1,0 +1,102 @@
+{
+  "name": "Shared - WF1 — Error Handling",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d4e5f6a7-0004-0004-0004-000000000001",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const error = $input.first().json;\n\nreturn [{\n  json: {\n    workflowName: error.workflow?.name || 'Unknown',\n    workflowId: error.workflow?.id || 'Unknown',\n    nodeError: error.node?.name || 'Unknown',\n    errorMessage: error.message || 'No message',\n    errorStack: error.stack || '',\n    timestamp: new Date().toISOString(),\n    severity: error.message?.includes('CRITICAL') ? 'critical' : 'warning'\n  }\n}];"
+      },
+      "id": "d4e5f6a7-0004-0004-0004-000000000002",
+      "name": "Format Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO error_logs (workflow_name, workflow_id, node_error, error_message, error_stack, severity, timestamp) VALUES ('{{ $json.workflowName }}', '{{ $json.workflowId }}', '{{ $json.nodeError }}', '{{ $json.errorMessage }}', '{{ $json.errorStack }}', '{{ $json.severity }}', '{{ $json.timestamp }}')",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0004-0004-000000000003",
+      "name": "Log Error to Database",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [440, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "sendTo": "dave@example.com",
+        "subject": "n8n Error: {{ $json.workflowName }} — {{ $json.severity }}",
+        "message": "Workflow: {{ $json.workflowName }} ({{ $json.workflowId }})\nNode: {{ $json.nodeError }}\nSeverity: {{ $json.severity }}\n\nError: {{ $json.errorMessage }}\n\nStack:\n{{ $json.errorStack }}\n\nTimestamp: {{ $json.timestamp }}",
+        "options": {}
+      },
+      "id": "d4e5f6a7-0004-0004-0004-000000000004",
+      "name": "Email Error Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [660, 0],
+      "credentials": { "gmailOAuth2": { "id": "GMAIL_CRED_ID", "name": "Gmail" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-sev",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "critical",
+              "operator": { "type": "string", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "d4e5f6a7-0004-0004-0004-000000000005",
+      "name": "Check Severity",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {},
+      "id": "d4e5f6a7-0004-0004-0004-000000000006",
+      "name": "Stop on Critical",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1100, -100]
+    },
+    {
+      "parameters": {},
+      "id": "d4e5f6a7-0004-0004-0004-000000000007",
+      "name": "Continue on Warning",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1100, 100]
+    }
+  ],
+  "connections": {
+    "Error Trigger": { "main": [[{ "node": "Format Error Details", "type": "main", "index": 0 }]] },
+    "Format Error Details": { "main": [[{ "node": "Log Error to Database", "type": "main", "index": 0 }]] },
+    "Log Error to Database": { "main": [[{ "node": "Email Error Alert", "type": "main", "index": 0 }]] },
+    "Email Error Alert": { "main": [[{ "node": "Check Severity", "type": "main", "index": 0 }]] },
+    "Check Severity": {
+      "main": [
+        [{ "node": "Stop on Critical", "type": "main", "index": 0 }],
+        [{ "node": "Continue on Warning", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": [{ "name": "shared" }, { "name": "error-handling" }]
+}

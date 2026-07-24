@@ -1,0 +1,178 @@
+{
+  "name": "Sales Assistant - WF3 — Smart Broadcast",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "cronExpression", "expression": "0 10 * * 6" }
+          ]
+        }
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000001",
+      "name": "Weekly Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM customers WHERE status = 'active' AND broadcast_opt_out != true",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000002",
+      "name": "Query Eligible Customers",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [220, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT phone FROM opt_outs",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000003",
+      "name": "Get Opt-Outs",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [440, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Segment and filter customers\nconst customers = $input.first().json;\nconst optOuts = $input.last().json;\nconst optOutPhones = new Set(optOuts.map(o => o.phone));\n\nconst eligible = customers.filter(c => !optOutPhones.has(c.phone));\n\n// Segment by tags or last product\nconst segments = {};\neligible.forEach(c => {\n  const seg = c.segment || c.last_product || 'general';\n  if (!segments[seg]) segments[seg] = [];\n  segments[seg].push(c);\n});\n\nreturn Object.entries(segments).map(([name, members]) => ({\n  json: { segmentName: name, members, count: members.length }\n}));"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000004",
+      "name": "Segment and Filter Customers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn data.count > 0 ? [{ json: data }] : [];"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000005",
+      "name": "Any Customers Left?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [880, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Split into batches of 10\nconst data = $input.first().json;\nconst batchSize = 10;\nconst batches = [];\n\nfor (let i = 0; i < data.members.length; i += batchSize) {\n  batches.push({\n    json: {\n      ...data,\n      members: data.members.slice(i, i + batchSize),\n      batchIndex: Math.floor(i / batchSize),\n      totalBatches: Math.ceil(data.members.length / batchSize)\n    }\n  });\n}\n\nreturn batches;"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000006",
+      "name": "Split in Batches of 10",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate broadcast message for segment\nconst data = $input.first().json;\nconst segment = data.segmentName;\n\nconst templates = {\n  general: `Hey! We've got some exciting updates for you this week. Check out what's new!`,\n  default: `Hi there! Quick update from us — [insert your broadcast content here].`\n};\n\nconst message = templates[segment] || templates.default;\n\nreturn [{ json: { ...data, broadcastMessage: message } }];"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000007",
+      "name": "Generate Broadcast Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn [{ json: { segment: data.segmentName, message: data.broadcastMessage, batchSize: data.members.length, batchIndex: data.batchIndex } }];"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000008",
+      "name": "Parse Broadcast",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1540, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO broadcast_logs (segment, message, sent_at) VALUES ('{{ $json.segment }}', '{{ $json.message }}', NOW())",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000009",
+      "name": "Log Broadcast Attempt",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1760, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.WHATSAPP_BRIDGE_URL }}/send-batch",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            { "name": "recipients", "value": "={{ JSON.stringify($json.members.map(m => m.phone)) }}" },
+            { "name": "message", "value": "={{ $json.broadcastMessage }}" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000010",
+      "name": "Send WhatsApp Broadcast",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1980, 0],
+      "credentials": { "httpHeaderAuth": { "id": "WHATSAPP_CRED_ID", "name": "WhatsApp Bridge" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { success: true, message: 'Batch sent' } }];"
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000011",
+      "name": "Confirm Broadcast Sent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE customers SET last_broadcast = NOW() WHERE phone IN (SELECT phone FROM jsonb_array_elements_text('{{ JSON.stringify($json.members) }}'::jsonb))",
+        "options": {}
+      },
+      "id": "c3d4e5f6-0003-0003-0003-000000000012",
+      "name": "Update Customer Broadcast TS",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [2420, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": { "amount": 3, "unit": "seconds" },
+      "id": "c3d4e5f6-0003-0003-0003-000000000013",
+      "name": "Wait 3s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2640, 0]
+    }
+  ],
+  "connections": {
+    "Weekly Schedule": { "main": [[{ "node": "Query Eligible Customers", "type": "main", "index": 0 }]] },
+    "Query Eligible Customers": { "main": [[{ "node": "Get Opt-Outs", "type": "main", "index": 0 }]] },
+    "Get Opt-Outs": { "main": [[{ "node": "Segment and Filter Customers", "type": "main", "index": 0 }]] },
+    "Segment and Filter Customers": { "main": [[{ "node": "Any Customers Left?", "type": "main", "index": 0 }]] },
+    "Any Customers Left?": { "main": [[{ "node": "Split in Batches of 10", "type": "main", "index": 0 }]] },
+    "Split in Batches of 10": { "main": [[{ "node": "Generate Broadcast Message", "type": "main", "index": 0 }]] },
+    "Generate Broadcast Message": { "main": [[{ "node": "Parse Broadcast", "type": "main", "index": 0 }]] },
+    "Parse Broadcast": { "main": [[{ "node": "Log Broadcast Attempt", "type": "main", "index": 0 }]] },
+    "Log Broadcast Attempt": { "main": [[{ "node": "Send WhatsApp Broadcast", "type": "main", "index": 0 }]] },
+    "Send WhatsApp Broadcast": { "main": [[{ "node": "Confirm Broadcast Sent", "type": "main", "index": 0 }]] },
+    "Confirm Broadcast Sent": { "main": [[{ "node": "Update Customer Broadcast TS", "type": "main", "index": 0 }]] },
+    "Update Customer Broadcast TS": { "main": [[{ "node": "Wait 3s", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": [{ "name": "sales-assistant" }, { "name": "broadcast" }]
+}

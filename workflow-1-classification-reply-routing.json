@@ -1,0 +1,254 @@
+{
+  "name": "Sales Assistant - WF1 — Classification & Reply Routing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp-incoming",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "name": "WhatsApp Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "whatsapp-incoming"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse incoming WhatsApp payload\nconst body = $input.first().json.body || $input.first().json;\nconst message = body.message || body;\nconst contact = body.contact || message.from || {};\n\nreturn [{\n  json: {\n    messageId: message.id || message.messageId || `msg_${Date.now()}`,\n    from: message.from || contact.phone || contact.number || '',\n    body: message.text?.body || message.text || message.body || '',\n    timestamp: message.timestamp || new Date().toISOString(),\n    type: message.type || 'text',\n    pushName: contact.pushName || contact.name || ''\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000002",
+      "name": "Parse Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [220, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize phone number to Nigerian format\nconst raw = $input.first().json.from;\nlet phone = raw.replace(/[^0-9]/g, '');\n\n// Handle various formats\nif (phone.startsWith('234')) {\n  phone = '+' + phone;\n} else if (phone.startsWith('0')) {\n  phone = '+234' + phone.substring(1);\n} else if (phone.length <= 10) {\n  phone = '+234' + phone;\n}\n\nreturn [{ json: { ...$input.first().json, phone } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000003",
+      "name": "Normalize Phone",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-1",
+              "leftValue": "={{ $json.body }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "isNotEmpty" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000004",
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [660, 0]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM customers WHERE phone = '{{ $json.phone }}' LIMIT 1",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000005",
+      "name": "Check If Customer Exists",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [880, 0],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const customer = $input.first().json;\nconst isNew = !customer.id || customer.id === '';\n\nreturn [{\n  json: {\n    ...customer,\n    isNew,\n    status: isNew ? 'new' : (customer.status || 'returning'),\n    conversationId: customer.conversation_id || null\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000006",
+      "name": "Parse Customer Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "cond-new",
+              "leftValue": "={{ $json.isNew }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000007",
+      "name": "New or Returning?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1320, 0]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "tableId": "customers",
+        "columns": "phone,push_name,status,first_seen,last_seen",
+        "options": {},
+        "fieldsToSend": {
+          "mode": "define",
+          "values": [
+            { "column": "phone", "value": "={{ $json.phone }}" },
+            { "column": "push_name", "value": "={{ $json.pushName }}" },
+            { "column": "status", "value": "new" },
+            { "column": "first_seen", "value": "={{ $now.toISO() }}" },
+            { "column": "last_seen", "value": "={{ $now.toISO() }}" }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000008",
+      "name": "Save New Customer",
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [1540, -100],
+      "credentials": { "supabaseApi": { "id": "SUPABASE_CRED_ID", "name": "Supabase" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge customer context for downstream nodes\nconst data = $input.first().json;\nreturn [{ json: { ...data, conversationContext: data } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000009",
+      "name": "Merge Customer Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1760, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Classify the incoming message using pattern matching\nconst text = ($input.first().json.body || '').toLowerCase();\n\nlet intent = 'general_inquiry';\nlet urgency = 'normal';\nlet sentiment = 'neutral';\n\n// Intent classification\nif (/price|cost|how much|amount|budget/.test(text)) intent = 'pricing';\nelse if (/order|buy|purchase|want to get/.test(text)) intent = 'order_intent';\nelse if (/delivery|deliver|ship|when will/.test(text)) intent = 'delivery_inquiry';\nelse if (/complain|issue|problem|bad|terrible|worst/.test(text)) intent = 'complaint';\nelse if (/thank|thanks|appreciate|grateful/.test(text)) intent = 'gratitude';\nelse if (/hello|hi|hey|good morning|good afternoon/.test(text)) intent = 'greeting';\nelse if (/bye|goodbye|later|talk later/.test(text)) intent = 'farewell';\n\n// Urgency\nif (/urgent|asap|emergency|now|immediately/.test(text)) urgency = 'high';\n\n// Sentiment\nif (/thank|great|awesome|love|perfect/.test(text)) sentiment = 'positive';\nelse if (/bad|terrible|hate|worst|angry/.test(text)) sentiment = 'negative';\n\nreturn [{ json: { ...$input.first().json, intent, urgency, sentiment } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000010",
+      "name": "Classify Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1980, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn [{ json: { ...data, classification: { intent: data.intent, urgency: data.urgency, sentiment: data.sentiment } } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000011",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Route by customer status and classification\nconst data = $input.first().json;\nlet route = 'suggest_reply';\n\nif (data.urgency === 'high' || data.intent === 'complaint') {\n  route = 'escalate';\n} else if (data.isNew || data.intent === 'greeting') {\n  route = 'auto_reply';\n} else if (data.intent === 'pricing' || data.intent === 'order_intent') {\n  route = 'auto_reply';\n}\n\nreturn [{ json: { ...data, route } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000012",
+      "name": "Route by State",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2420, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare reply context\nconst data = $input.first().json;\nconst context = {\n  customerName: data.pushName || 'there',\n  intent: data.intent,\n  lastMessage: data.body,\n  sentiment: data.sentiment\n};\n\nreturn [{ json: { ...data, replyContext: context } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000013",
+      "name": "Prepare for Reply Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2640, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Auto-reply for simple cases\nconst data = $input.first().json;\nlet reply = '';\n\nswitch (data.intent) {\n  case 'greeting':\n    reply = `Hi ${data.customerName}! Thanks for reaching out. How can I help you today?`;\n    break;\n  case 'pricing':\n    reply = `Thanks for your interest, ${data.customerName}! Let me get our current pricing for you. One moment.`;\n    break;\n  case 'gratitude':\n    reply = `You're welcome, ${data.customerName}! Always happy to help. Anything else you need?`;\n    break;\n  default:\n    reply = `Thanks for your message, ${data.customerName}. I've received it and will get back to you shortly.`;\n}\n\nreturn [{ json: { ...data, reply, replyMode: 'auto' } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000014",
+      "name": "Auto-Reply Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2860, -100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Suggest reply for human review\nconst data = $input.first().json;\nconst suggestions = {\n  pricing: `Hi ${data.customerName}, here are our current prices... [add your pricing]`,\n  order_intent: `Great choice, ${data.customerName}! Let me help you place that order. What specifically would you like?`,\n  delivery_inquiry: `Hi ${data.customerName}, let me check on that delivery for you. Can you share your order number?`,\n  general_inquiry: `Hi ${data.customerName}, thanks for reaching out! Here's what I can help with...`\n};\n\nreturn [{ json: { ...data, suggestedReply: suggestions[data.intent] || suggestions.general_inquiry, replyMode: 'suggest' } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000015",
+      "name": "Suggest-Reply Agent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2860, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Escalation - flag for immediate human attention\nconst data = $input.first().json;\nreturn [{ json: { ...data, reply: '', replyMode: 'escalate', escalateReason: `${data.intent} with ${data.urgency} urgency` } }];"
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000016",
+      "name": "Escalation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2860, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: true, processed: true }) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-0001-0001-000000000017",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3080, 0]
+    }
+  ],
+  "connections": {
+    "WhatsApp Trigger": { "main": [[{ "node": "Parse Payload", "type": "main", "index": 0 }]] },
+    "Parse Payload": { "main": [[{ "node": "Normalize Phone", "type": "main", "index": 0 }]] },
+    "Normalize Phone": { "main": [[{ "node": "Check Duplicate", "type": "main", "index": 0 }]] },
+    "Check Duplicate": { "main": [[{ "node": "Check If Customer Exists", "type": "main", "index": 0 }]] },
+    "Check If Customer Exists": { "main": [[{ "node": "Parse Customer Data", "type": "main", "index": 0 }]] },
+    "Parse Customer Data": { "main": [[{ "node": "New or Returning?", "type": "main", "index": 0 }]] },
+    "New or Returning?": {
+      "main": [
+        [{ "node": "Save New Customer", "type": "main", "index": 0 }],
+        [{ "node": "Merge Customer Context", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save New Customer": { "main": [[{ "node": "Merge Customer Context", "type": "main", "index": 0 }]] },
+    "Merge Customer Context": { "main": [[{ "node": "Classify Message", "type": "main", "index": 0 }]] },
+    "Classify Message": { "main": [[{ "node": "Parse Classification", "type": "main", "index": 0 }]] },
+    "Parse Classification": { "main": [[{ "node": "Route by State", "type": "main", "index": 0 }]] },
+    "Route by State": { "main": [[{ "node": "Prepare for Reply Engine", "type": "main", "index": 0 }]] },
+    "Prepare for Reply Engine": {
+      "main": [
+        [
+          { "node": "Auto-Reply Agent", "type": "main", "index": 0 },
+          { "node": "Suggest-Reply Agent", "type": "main", "index": 0 },
+          { "node": "Escalation", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Auto-Reply Agent": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Suggest-Reply Agent": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "Escalation": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "staticData": null,
+  "tags": [{ "name": "sales-assistant" }, { "name": "whatsapp" }]
+}
